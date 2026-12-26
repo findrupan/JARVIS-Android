@@ -127,7 +127,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
 
         content.addView(sectionLabel("COMMAND DECK"))
-        val actions = LinearLayout.HORIZONTAL
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(actionTile("◷", "TIME") { runCommand("What time is it?") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
         actions.addView(actionTile("▦", "DATE") { runCommand("What's today's date?") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
         actions.addView(actionTile("◎", "MAPS") { runCommand("Open Maps") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
