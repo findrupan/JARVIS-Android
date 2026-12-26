@@ -12,6 +12,8 @@ import androidx.security.crypto.MasterKey
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.media.MediaPlayer
+import java.io.File
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -400,13 +402,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         val openAi = EditText(this).apply { hint = "OpenAI API key"; setText(prefs.getString("openai_key", "")); inputType = 129 }
         val gemini = EditText(this).apply { hint = "Gemini API key"; setText(prefs.getString("gemini_key", "")); inputType = 129 }
+        val elevenKey = EditText(this).apply { hint = "ElevenLabs API key (optional)"; setText(prefs.getString("eleven_key", "")); inputType = 129 }
+        val elevenVoice = EditText(this).apply { hint = "ElevenLabs Voice ID (optional)"; setText(prefs.getString("eleven_voice_id", "")) }
         box.addView(TextView(this).apply { text = "AI provider"; setTextColor(Color.WHITE) }); box.addView(provider)
         box.addView(openAi); box.addView(gemini)
+        box.addView(TextView(this).apply { text = "REALISTIC VOICE • ELEVENLABS"; setTextColor(Color.CYAN); setPadding(0, 18, 0, 4) })
+        box.addView(elevenKey); box.addView(elevenVoice)
+        box.addView(TextView(this).apply { text = "ElevenLabs needs an API key and a voice ID. Leave blank to use the phone voice."; setTextColor(Color.LTGRAY); textSize = 12f })
         AlertDialog.Builder(this).setTitle("JARVIS SETTINGS").setView(box)
             .setPositiveButton("SAVE") { _, _ ->
                 prefs.edit().putString("provider", when (provider.selectedItemPosition) { 1 -> "Gemini"; 2 -> "Both"; else -> "OpenAI" })
                     .putString("openai_key", openAi.text.toString().trim())
-                    .putString("gemini_key", gemini.text.toString().trim()).apply()
+                    .putString("gemini_key", gemini.text.toString().trim())
+                    .putString("eleven_key", elevenKey.text.toString().trim())
+                    .putString("eleven_voice_id", elevenVoice.text.toString().trim()).apply()
                 Toast.makeText(this, "Settings saved on this device.", Toast.LENGTH_LONG).show()
             }.setNegativeButton("CANCEL", null).show()
     }
@@ -443,7 +452,53 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        if (ttsReady) runOnUiThread { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply") }
+        val key = prefs.getString("eleven_key", "")?.trim().orEmpty()
+        val voiceId = prefs.getString("eleven_voice_id", "")?.trim().orEmpty()
+        if (key.isNotBlank() && voiceId.isNotBlank()) {
+            thread {
+                try {
+                    val url = URL("https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128")
+                    val conn = url.openConnection() as HttpURLConnection
+                    try {
+                        conn.requestMethod = "POST"
+                        conn.connectTimeout = 20000
+                        conn.readTimeout = 60000
+                        conn.setRequestProperty("xi-api-key", key)
+                        conn.setRequestProperty("Content-Type", "application/json")
+                        conn.setRequestProperty("Accept", "audio/mpeg")
+                        conn.doOutput = true
+                        val body = JSONObject()
+                            .put("text", text.take(4500))
+                            .put("model_id", "eleven_multilingual_v2")
+                            .put("voice_settings", JSONObject().put("stability", 0.55).put("similarity_boost", 0.78).put("style", 0.15).put("use_speaker_boost", true))
+                        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        if (conn.responseCode !in 200..299) {
+                            val error = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP ${conn.responseCode}"
+                            throw Exception("ElevenLabs ${conn.responseCode}: $error")
+                        }
+                        val audioFile = File(cacheDir, "jarvis_reply.mp3")
+                        conn.inputStream.use { input -> audioFile.outputStream().use { output -> input.copyTo(output) } }
+                        runOnUiThread {
+                            try {
+                                val player = MediaPlayer()
+                                player.setDataSource(audioFile.absolutePath)
+                                player.setOnCompletionListener { it.release() }
+                                player.setOnErrorListener { mp, _, _ -> mp.release(); false }
+                                player.prepareAsync()
+                                player.setOnPreparedListener { it.start() }
+                            } catch (_: Exception) {
+                                if (ttsReady) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+                            }
+                        }
+                    } finally { conn.disconnect() }
+                } catch (e: Exception) {
+                    addLine("VOICE", "ElevenLabs unavailable: ${e.message ?: "check API key and Voice ID"}. Using phone voice.")
+                    if (ttsReady) runOnUiThread { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply") }
+                }
+            }
+        } else if (ttsReady) {
+            runOnUiThread { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply") }
+        }
     }
 
     override fun onDestroy() {
