@@ -2,6 +2,8 @@ name: Build JARVIS APK
 
 on:
   push:
+    branches: [ main, "jarvis/**" ]
+  pull_request:
     branches: [ main ]
   workflow_dispatch:
 
