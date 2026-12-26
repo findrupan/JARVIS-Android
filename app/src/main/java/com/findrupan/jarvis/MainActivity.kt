@@ -14,6 +14,8 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.media.MediaPlayer
 import java.io.File
+import ai.picovoice.porcupine.Porcupine
+import ai.picovoice.porcupine.PorcupineManager
 import android.view.Gravity
 import android.view.View
 import android.widget.*
@@ -38,6 +40,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var input: EditText
     private lateinit var status: TextView
     private var ttsReady = false
+    private var wakeManager: PorcupineManager? = null
     private val bg = Color.rgb(5, 13, 20)
     private val cyan = Color.rgb(0, 220, 255)
 
@@ -186,6 +189,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             background = null
         }
         composer.addView(input, LinearLayout.LayoutParams(0, dp(48), 1f))
+        val wake = TextView(this).apply {
+            text = "WAKE"
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(cyan)
+            background = rounded(Color.rgb(18, 58, 78), 12)
+            setOnClickListener { toggleWakeWord() }
+        }
+        composer.addView(wake, LinearLayout.LayoutParams(dp(48), dp(46)).apply { marginEnd = dp(5) })
         val mic = TextView(this).apply {
             text = "🎙"
             textSize = 18f
@@ -404,10 +416,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val gemini = EditText(this).apply { hint = "Gemini API key"; setText(prefs.getString("gemini_key", "")); inputType = 129 }
         val elevenKey = EditText(this).apply { hint = "ElevenLabs API key (optional)"; setText(prefs.getString("eleven_key", "")); inputType = 129 }
         val elevenVoice = EditText(this).apply { hint = "ElevenLabs Voice ID (optional)"; setText(prefs.getString("eleven_voice_id", "")) }
+        val picoKey = EditText(this).apply { hint = "Picovoice AccessKey (hands-free wake word)"; setText(prefs.getString("picovoice_key", "")); inputType = 129 }
         box.addView(TextView(this).apply { text = "AI provider"; setTextColor(Color.WHITE) }); box.addView(provider)
         box.addView(openAi); box.addView(gemini)
         box.addView(TextView(this).apply { text = "REALISTIC VOICE • ELEVENLABS"; setTextColor(Color.CYAN); setPadding(0, 18, 0, 4) })
         box.addView(elevenKey); box.addView(elevenVoice)
+        box.addView(TextView(this).apply { text = "HANDS-FREE WAKE WORD"; setTextColor(Color.CYAN); setPadding(0, 18, 0, 4) })
+        box.addView(picoKey)
         box.addView(TextView(this).apply { text = "ElevenLabs needs an API key and a voice ID. Leave blank to use the phone voice."; setTextColor(Color.LTGRAY); textSize = 12f })
         box.addView(TextView(this).apply {
             text = "VOICE STYLE: Natural Indian male • warm • clear • conversational"
@@ -423,7 +438,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     .putString("openai_key", openAi.text.toString().trim())
                     .putString("gemini_key", gemini.text.toString().trim())
                     .putString("eleven_key", elevenKey.text.toString().trim())
-                    .putString("eleven_voice_id", elevenVoice.text.toString().trim()).apply()
+                    .putString("eleven_voice_id", elevenVoice.text.toString().trim())
+                    .putString("picovoice_key", picoKey.text.toString().trim()).apply()
                 Toast.makeText(this, "Settings saved on this device.", Toast.LENGTH_LONG).show()
                 dialog.dismiss()
             }
@@ -440,11 +456,58 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         dialog.show()
     }
 
+    private fun toggleWakeWord() {
+        if (wakeManager != null) {
+            try { wakeManager?.stop(); wakeManager?.delete() } catch (_: Exception) {}
+            wakeManager = null
+            status.text = "● HANDS-FREE OFF"
+            return
+        }
+        val key = prefs.getString("picovoice_key", "")?.trim().orEmpty()
+        if (key.isBlank()) {
+            AlertDialog.Builder(this).setTitle("Enable hands-free JARVIS")
+                .setMessage("A Picovoice AccessKey is required. Create one at console.picovoice.ai and add it in Settings.")
+                .setPositiveButton("OPEN SETTINGS") { _, _ -> settings() }
+                .setNegativeButton("CANCEL", null).show()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 77)
+            return
+        }
+        try {
+            wakeManager = PorcupineManager.Builder().setAccessKey(key)
+                .setKeyword(Porcupine.BuiltInKeyword.JARVIS)
+                .build(this) {
+                    runOnUiThread {
+                        status.text = "● JARVIS ACTIVATED"
+                        speak("Yes, I'm listening.")
+                        listen()
+                    }
+                }
+            wakeManager?.start()
+            status.text = "● LISTENING FOR JARVIS"
+            addLine("J.A.R.V.I.S", "Hands-free wake word active while the app remains open.")
+        } catch (e: Exception) {
+            wakeManager = null
+            addLine("SYSTEM", "Wake word could not start: " + (e.message ?: "check AccessKey and microphone permission"))
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 77) {
+            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) toggleWakeWord()
+            else addLine("SYSTEM", "Microphone permission is required.")
+        }
+    }
+
     private fun listen() {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale("en", "IN"))
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to JARVIS")
             }
             startActivityForResult(intent, 41)
@@ -531,6 +594,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        try { wakeManager?.stop(); wakeManager?.delete() } catch (_: Exception) {}
+        wakeManager = null
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         super.onDestroy()
     }
