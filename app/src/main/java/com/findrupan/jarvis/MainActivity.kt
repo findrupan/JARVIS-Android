@@ -4,6 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
@@ -20,7 +25,12 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
-    private val prefs by lazy { getSharedPreferences("jarvis_private", MODE_PRIVATE) }
+    private val prefs by lazy {
+        val masterKey = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(this, "jarvis_secure", masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+    }
     private lateinit var tts: TextToSpeech
     private lateinit var log: TextView
     private lateinit var input: EditText
@@ -88,30 +98,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(18), dp(22), dp(18), dp(22))
             background = rounded(Color.rgb(11, 35, 53), 24, Color.rgb(23, 83, 111), dp(1))
         }
-        val orb = TextView(this).apply {
-            text = "◉"
-            textSize = 58f
-            gravity = Gravity.CENTER
-            setTextColor(cyan)
-            paint.setShadowLayer(22f, 0f, 0f, Color.rgb(0, 190, 255))
-        }
-        hero.addView(orb, LinearLayout.LayoutParams(-1, dp(78)))
+        val orb = JarvisOrbView(this)
+        hero.addView(orb, LinearLayout.LayoutParams(-1, dp(142)))
         hero.addView(TextView(this).apply {
-            text = "Good day. I'm JARVIS."
+            text = "AT YOUR SERVICE"
             textSize = 20f
             gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", 0)
             setTextColor(Color.WHITE)
         })
         hero.addView(TextView(this).apply {
-            text = "Your personal assistant is ready."
+            text = "NEURAL CORE  •  PERSONAL AI SYSTEM"
             textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(157, 188, 205))
             setPadding(0, dp(5), 0, dp(14))
         })
         status = TextView(this).apply {
-            text = "●  SYSTEM READY"
+            text = "●  ALL SYSTEMS STANDBY"
             textSize = 10f
             letterSpacing = .12f
             gravity = Gravity.CENTER
@@ -122,15 +126,30 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         hero.addView(status)
         content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
 
-        content.addView(sectionLabel("QUICK ACTIONS"))
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(actionTile("◷", "Time") { input.setText("What time is it?"); sendInput() },
-            LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(8) })
-        actions.addView(actionTile("▦", "Date") { input.setText("What's today's date?"); sendInput() },
-            LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(8) })
-        actions.addView(actionTile("⌘", "Settings") { settings() },
-            LinearLayout.LayoutParams(0, dp(82), 1f))
+        content.addView(sectionLabel("COMMAND DECK"))
+        val actions = LinearLayout.HORIZONTAL
+        actions.addView(actionTile("◷", "TIME") { runCommand("What time is it?") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
+        actions.addView(actionTile("▦", "DATE") { runCommand("What's today's date?") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
+        actions.addView(actionTile("◎", "MAPS") { runCommand("Open Maps") }, LinearLayout.LayoutParams(0, dp(82), 1f).apply { marginEnd = dp(7) })
+        actions.addView(actionTile("⚙", "CONFIG") { settings() }, LinearLayout.LayoutParams(0, dp(82), 1f))
         content.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
+        val engineCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(13), dp(15), dp(13))
+            background = rounded(Color.rgb(9, 29, 44), 18, Color.rgb(24, 70, 91), dp(1))
+        }
+        engineCard.addView(sectionLabel("AI ENGINE"))
+        engineCard.addView(TextView(this).apply {
+            text = "CHATGPT  +  GEMINI  •  DUAL INTELLIGENCE"
+            textSize = 12f; letterSpacing = .04f
+            setTextColor(Color.rgb(179, 225, 240))
+        })
+        engineCard.addView(TextView(this).apply {
+            text = "Configure your API keys in Settings to activate online intelligence."
+            textSize = 11f; setTextColor(Color.rgb(112, 157, 178))
+            setPadding(0, dp(5), 0, 0)
+        })
+        content.addView(engineCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
 
         content.addView(sectionLabel("ASSISTANT CONVERSATION"))
         val chatCard = LinearLayout(this).apply {
@@ -241,6 +260,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun runCommand(command: String) {
+        input.setText(command)
+        sendInput()
+    }
+
     private fun sendInput() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
@@ -249,20 +273,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val local = offlineAnswer(text)
         if (local != null) { addLine("J.A.R.V.I.S", local); speak(local); return }
         val provider = prefs.getString("provider", "OpenAI") ?: "OpenAI"
-        val key = prefs.getString(if (provider == "Gemini") "gemini_key" else "openai_key", "") ?: ""
-        if (key.isBlank()) {
-            val msg = "Online AI is not configured yet. Open Settings and add your own $provider API key. Offline time and date commands are ready."
+        val openAiKey = prefs.getString("openai_key", "") ?: ""
+        val geminiKey = prefs.getString("gemini_key", "") ?: ""
+        val missing = when (provider) {
+            "Gemini" -> geminiKey.isBlank()
+            "Both" -> openAiKey.isBlank() || geminiKey.isBlank()
+            else -> openAiKey.isBlank()
+        }
+        if (missing) {
+            val required = if (provider == "Both") "both OpenAI and Gemini" else provider
+            val msg = "Online AI is not configured. Open Settings and add the $required API key(s)."
             addLine("J.A.R.V.I.S", msg); speak(msg); return
         }
-        status.text = "● THINKING..."
+        status.text = "● PROCESSING REQUEST"
         thread {
             try {
-                val answer = if (provider == "Gemini") askGemini(key, text) else askOpenAI(key, text)
+                val answer = when (provider) {
+                    "Gemini" -> askGemini(geminiKey, text)
+                    "Both" -> {
+                        val gpt = askOpenAI(openAiKey, text)
+                        val gemini = askGemini(geminiKey, text)
+                        "CHATGPT\n$gpt\n\nGEMINI\n$gemini"
+                    }
+                    else -> askOpenAI(openAiKey, text)
+                }
                 addLine("J.A.R.V.I.S", answer)
                 speak(answer)
             } catch (e: Exception) {
-                addLine("SYSTEM", "Request failed: ${e.message ?: "network error"}. Check internet and API key.")
-            } finally { runOnUiThread { status.text = "● ONLINE / READY" } }
+                addLine("SYSTEM", "Request failed: ${e.message ?: "network error"}. Check connection and API keys.")
+            } finally { runOnUiThread { status.text = "● ALL SYSTEMS STANDBY" } }
         }
     }
 
@@ -274,9 +313,45 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             q == "open settings" || q.contains("phone settings") -> {
                 startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)); "Opening phone settings."
             }
+            q.contains("open camera") || q == "camera" -> {
+                startActivity(Intent("android.media.action.IMAGE_CAPTURE")); "Opening camera."
+            }
+            q.contains("open youtube") || q == "youtube" -> {
+                launchPackageOrUrl("com.google.android.youtube", "https://www.youtube.com"); "Opening YouTube."
+            }
+            q.contains("open maps") || q.contains("open google maps") || q == "maps" -> {
+                launchPackageOrUrl("com.google.android.apps.maps", "https://maps.google.com"); "Opening Maps."
+            }
+            q.contains("open browser") || q == "browser" || q.contains("open internet") -> {
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com"))); "Opening browser."
+            }
+            q.contains("open dialer") || q == "phone" || q == "call" -> {
+                startActivity(Intent(Intent.ACTION_DIAL)); "Opening phone dialer."
+            }
+            q.contains("open messages") || q == "sms" || q == "messages" -> {
+                startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)); "Opening messages."
+            }
+            q.contains("set alarm") || q.contains("wake me") -> {
+                val i = Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                if (i.resolveActivity(packageManager) != null) startActivity(i)
+                else return "No compatible alarm app was found."
+                "Opening alarm setup. Confirm the time on your phone."
+            }
+            q.contains("battery") -> "Battery level: ${batteryPercent()} percent."
             q.contains("hello") || q == "hi" -> "Hello. JARVIS is at your service."
             else -> null
         }
+    }
+
+    private fun launchPackageOrUrl(packageName: String, fallbackUrl: String) {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        if (launch != null) startActivity(launch)
+        else startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fallbackUrl)))
+    }
+
+    private fun batteryPercent(): Int {
+        val manager = getSystemService(BATTERY_SERVICE) as android.os.BatteryManager
+        return manager.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
     }
 
     private fun askOpenAI(key: String, prompt: String): String {
@@ -288,11 +363,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun askGemini(key: String, prompt: String): String {
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$key"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         val conn = (URL(url).openConnection() as HttpURLConnection)
         try {
             conn.requestMethod = "POST"; conn.connectTimeout = 20000; conn.readTimeout = 30000
             conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("x-goog-api-key", key)
             conn.doOutput = true; conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
             val response = stream.bufferedReader().use { it.readText() }
@@ -319,8 +395,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun settings() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 0) }
         val provider = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("OpenAI", "Gemini"))
-            setSelection(if (prefs.getString("provider", "OpenAI") == "Gemini") 1 else 0)
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("OpenAI", "Gemini", "Both (ChatGPT + Gemini)"))
+            setSelection(when (prefs.getString("provider", "OpenAI")) { "Gemini" -> 1; "Both" -> 2; else -> 0 })
         }
         val openAi = EditText(this).apply { hint = "OpenAI API key"; setText(prefs.getString("openai_key", "")); inputType = 129 }
         val gemini = EditText(this).apply { hint = "Gemini API key"; setText(prefs.getString("gemini_key", "")); inputType = 129 }
@@ -328,7 +404,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         box.addView(openAi); box.addView(gemini)
         AlertDialog.Builder(this).setTitle("JARVIS SETTINGS").setView(box)
             .setPositiveButton("SAVE") { _, _ ->
-                prefs.edit().putString("provider", provider.selectedItem.toString())
+                prefs.edit().putString("provider", when (provider.selectedItemPosition) { 1 -> "Gemini"; 2 -> "Both"; else -> "OpenAI" })
                     .putString("openai_key", openAi.text.toString().trim())
                     .putString("gemini_key", gemini.text.toString().trim()).apply()
                 Toast.makeText(this, "Settings saved on this device.", Toast.LENGTH_LONG).show()
@@ -360,8 +436,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onInit(result: Int) {
         if (result == TextToSpeech.SUCCESS) {
             tts.language = Locale("en", "IN")
-            tts.setPitch(0.78f)
-            tts.setSpeechRate(0.88f)
+            tts.setPitch(0.72f)
+            tts.setSpeechRate(0.86f)
             ttsReady = true
         }
     }
@@ -373,5 +449,42 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         super.onDestroy()
+    }
+}
+
+ 
+private class JarvisOrbView(context: android.content.Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var rotation = 0f
+    private val cyan = Color.rgb(0, 220, 255)
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = minOf(width, height) * 0.27f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.5f
+        paint.color = Color.argb(75, 0, 220, 255)
+        canvas.drawCircle(cx, cy, radius * 1.48f, paint)
+        canvas.drawCircle(cx, cy, radius * 1.7f, paint)
+        val bounds = RectF(cx-radius*1.25f, cy-radius*1.25f, cx+radius*1.25f, cy+radius*1.25f)
+        paint.color = cyan
+        paint.strokeWidth = 2.4f
+        canvas.save()
+        canvas.rotate(rotation, cx, cy)
+        canvas.drawArc(bounds, 15f, 105f, false, paint)
+        canvas.drawArc(bounds, 195f, 105f, false, paint)
+        canvas.restore()
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(32, 0, 220, 255)
+        canvas.drawCircle(cx, cy, radius, paint)
+        paint.color = cyan
+        paint.setShadowLayer(25f, 0f, 0f, cyan)
+        canvas.drawCircle(cx, cy, radius * .42f, paint)
+        paint.clearShadowLayer()
+        paint.color = Color.WHITE
+        canvas.drawCircle(cx, cy, radius * .12f, paint)
+        rotation = (rotation + 1.8f) % 360f
+        postInvalidateDelayed(32)
     }
 }
